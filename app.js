@@ -473,6 +473,20 @@ function matchTab() {
   return h;
 }
 // same mobile number on 2+ logins (new phone, cleared Safari…): the owner keeps one, removes the rest
+// owner fixes a typo in a player's name (first name + surname, like the login)
+function renSheet(uid) {
+  var p = plName(uid); if (!p) return;
+  var sh = sheet('<h2>✏️ Fix name</h2><div class="sub">Only the spelling – the player stays the same.</div><label class="f" style="margin-top:10px"><span>Name</span><input id="rnN" maxlength="42" value="' + esc(p.n) + '"></label><div class="two"><button class="btn" data-r="0">Cancel</button><button class="btn pri" data-r="1">Save</button></div>');
+  Array.prototype.forEach.call(sh.querySelectorAll("[data-r]"), function (b) {
+    b.onclick = async function () {
+      if (b.getAttribute("data-r") !== "1") { sh.remove(); return; }
+      var n = String(sh.querySelector("#rnN").value || "").replace(/\s+/g, " ").trim().split(" ").map(tc).join(" ");
+      if (n.length < 5 || n.indexOf(" ") < 0) { toast("Write first name and surname"); return; }
+      sh.remove(); if (n === p.n) return;
+      try { await D("players/" + uid).update({ n: n }); if (EV && rsv(uid)) await D("events/" + EV.id + "/rsvp/" + uid).update({ n: n }).catch(function () { }); try { await D("dues/" + uid).update({ n: n }); } catch (e) { } logA("ren", p.n + " → " + n); toast("Name saved"); teamCheckSoon(); } catch (e) { fail(e); }
+    };
+  });
+}
 async function dupSheet() {
   var g = {}, i;
   for (i = 0; i < PL.length; i++) { var ph = last10(await openPhone(PL[i].enc)); if (ph) (g[ph] = g[ph] || []).push(PL[i]); }
@@ -503,7 +517,7 @@ function playersTab() {
     if (p.st === "ok" && canVer(p.id)) b += '<button class="btn sm" data-a="pu" data-id="' + p.id + '">Unverify</button>';
     if (p.st !== "blocked" && can("remove") && ownPl(p.id)) b += '<button class="btn sm bad" data-a="pb" data-id="' + p.id + '">Block</button>';
     if (p.st === "blocked" && can("remove") && ownPl(p.id)) b += '<button class="btn sm" data-a="pub" data-id="' + p.id + '">Unblock</button>';
-    if (ROLE === "owner") b += '<button class="btn sm" data-a="phS" data-id="' + p.id + '">' + (SHOWPH[p.id] ? "🙈 Hide" : "👁 Number") + '</button><button class="btn sm" data-a="phC" data-id="' + p.id + '">📋 Copy</button><button class="btn sm" data-a="pdel" data-id="' + p.id + '" title="Delete login">🗑</button>';
+    if (ROLE === "owner") b += '<button class="btn sm" data-a="phS" data-id="' + p.id + '">' + (SHOWPH[p.id] ? "🙈 Hide" : "👁 Number") + '</button><button class="btn sm" data-a="phC" data-id="' + p.id + '">📋 Copy</button><button class="btn sm" data-a="pren" data-id="' + p.id + '" title="Fix name">✏️</button><button class="btn sm" data-a="pdel" data-id="' + p.id + '" title="Delete login">🗑</button>';
     var vn = p.via ? (ROLE === "owner" ? viaOf(p.via) || p.via : p.via === MYJC ? MYNAME : "") : ""; return '<div class="li"><div class="grow"><div class="nm">' + esc(p.n) + " " + chip + (vn ? ' <span class="chip c-m">via ' + esc(vn) + "</span>" : "") + (p.ol ? ' <span class="chip c-w">🔒 Owner</span>' : "") + (ROLE === "owner" && DUESP ? (function (lv) { return lv && lv[0] ? ' <button class="chip c-m" data-a="lnk" data-id="' + p.id + '">🔗 ' + esc(lv[1]) + (lv[2] === "man" ? " ✋" : "") + "</button>" : ' <button class="chip c-w" data-a="lnk" data-id="' + p.id + '">🔗 ' + (lv && lv[2] === "off" ? "Unlinked" : "Link") + "</button>"; })(LVIEW[p.id]) : "") + (cnt[norm(p.n)] > 1 ? ' <span class="chip c-w">Same name ×' + cnt[norm(p.n)] + "</span>" : "") + "</div>" + (tkChip(p) ? '<div class="tags">' + tkChip(p) + "</div>" : "") + (p.st === "new" ? '<div class="sub">📲 WhatsApp code <b>' + vcode(p.id) + "</b></div>" : "") + (ROLE === "owner" ? '<div class="ph" data-uid="' + p.id + '" data-ph="' + esc(p.enc) + '">…</div>' : "") + '<div class="acts">' + b + "</div></div></div>";
   }).join("") : '<div class="sub">Nobody has logged in yet.</div>') + "</div>";
   return h;
@@ -515,7 +529,7 @@ function orgsTab() {
   h += '<div class="sec">Organisers</div><div class="card">' + (okd.length ? okd.map(function (o) { var p = (OPS[o.key] && OPS[o.key].p) || {}, on = PERMS.filter(function (q) { return p[q[0]]; }).map(function (q) { return q[1]; }); return '<div class="li"><div class="grow"><div class="nm">' + esc(o.n) + '</div><div class="sub">' + esc(o.em) + '</div><div class="sub">' + (on.length ? esc(on.join(" · ")) : "No access") + '</div><div class="acts"><button class="btn sm bad" data-a="oDel" data-id="' + o.id + '">Remove access</button></div></div></div>'; }).join("") : '<div class="sub">No organisers yet.</div>') + "</div>";
   return h;
 }
-var ACTW = { sync: "Organiser access updated", logins: "New logins", inv: "New invite", dues: "Sent payments", link: "Linked", unlink: "Unlinked", auto: "Linked by number", evdel: "Deleted invite", ext: "Time +15 min", close: "Closed the list", ver: "Verified", unver: "Unverified", block: "Blocked", unblock: "Unblocked", tlist: "Team list only", del: "Deleted login", mark: "Marked", unmark: "Removed mark", mok: "Confirmed mark", mno: "Rejected mark", ook: "Approved organiser", odel: "Removed organiser" };
+var ACTW = { sync: "Organiser access updated", logins: "New logins", inv: "New invite", dues: "Sent payments", link: "Linked", unlink: "Unlinked", auto: "Linked by number", evdel: "Deleted invite", ext: "Time +15 min", close: "Closed the list", ver: "Verified", unver: "Unverified", block: "Blocked", unblock: "Unblocked", tlist: "Team list only", ren: "Renamed", del: "Deleted login", mark: "Marked", unmark: "Removed mark", mok: "Confirmed mark", mno: "Rejected mark", ook: "Approved organiser", odel: "Removed organiser" };
 function logTab() { return '<div class="card">' + (LOG.length ? LOG.map(function (l) { var t = ms(l.t); return '<div class="li"><div class="grow"><div class="nm" style="white-space:normal">' + esc(l.bn) + " · " + esc(ACTW[l.a] || l.a) + (l.x ? ": " + esc(l.x) : "") + '</div><div class="sub">' + (t ? new Date(t).toLocaleString() : "") + "</div></div></div>"; }).join("") : '<div class="sub">Nothing yet.</div>') + "</div>"; }
 function rsv(id) { for (var i = 0; i < RS.length; i++) if (RS[i].id === id) return RS[i]; return null; }
 function sheet(html) { var d = document.createElement("div"); d.id = "sheet"; d.setAttribute("style", "position:fixed;inset:0;background:var(--scrim);display:flex;align-items:flex-end;justify-content:center;z-index:9"); d.innerHTML = '<div class="card fade" style="width:100%;max-width:560px;margin:0;border-radius:18px 18px 0 0;max-height:88vh;overflow:auto">' + html + "</div>"; d.onclick = function (e) { if (e.target === d) d.remove(); }; document.body.appendChild(d); return d; }
@@ -546,6 +560,7 @@ async function act(a, id, el) {
     if (a === "phC") { var pc = plName(id), nc = await openPhone(pc && pc.enc); if (!nc || nc === "?") { toast("Number can't be read"); return; } copy(pc.n + " – " + nc); return; }
     if (a === "phAll") { var rows = []; for (var i = 0; i < PL.length; i++) { if (PL[i].st === "blocked") continue; var nn = await openPhone(PL[i].enc); rows.push(PL[i].n + " – " + (nn && nn !== "?" ? nn : "?") + (PL[i].st === "ok" ? "" : " (not verified)")); } rows.sort(); copy(rows.join("\n")); toast("Copied " + rows.length + " · paste in Squad Split and clear the clipboard after"); return; }
     if (a === "dupChk") { dupSheet(); return; }
+    if (a === "pren") { renSheet(id); return; }
     if (a === "pdel") { var pd = plName(id); if (!(await ask("Delete " + pd.n + "'s login? He has to log in again.", "Delete"))) return; await D("players/" + id).delete(); logA("del", pd.n); return; }
     if (a === "oOk") { var o = ORGS.filter(function (x) { return x.id === id; })[0]; await D("orgs/" + id).update({ ok: true }); logA("ook", o.n); return; }
     if (a === "oDel") { var o2 = ORGS.filter(function (x) { return x.id === id; })[0]; if (!(await ask("Remove " + o2.n + "'s access?", "Remove"))) return; await D("orgs/" + id).delete(); logA("odel", o2.n); return; }
