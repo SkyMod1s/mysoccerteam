@@ -1,0 +1,1 @@
+window.MST = {"cfg":{"apiKey":"AIzaSyA4-CkxZcbMTCWcLlGC8dfYgGweYFVQJxo","authDomain":"squid-split.firebaseapp.com","projectId":"squid-split","storageBucket":"squid-split.firebasestorage.app","messagingSenderId":"301870562346","appId":"1:301870562346:web:97ba4999ec200a26721753"},"oh":"cb4bf7e672168a4f7a2c3402efe146921af52d1728a9a917432490f326d3a79d"};
