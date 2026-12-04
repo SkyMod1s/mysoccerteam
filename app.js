@@ -101,23 +101,72 @@ function wa(t) { if (NB && NB.share) { try { NB.share(t); return; } catch (e) { 
 function viaOf(code) { code = String(code || "").toUpperCase(); if (!code) return ""; for (var k in OPS) if (OPS[k].jc === code) return OPS[k].n; return ""; }
 
 var WASOPEN = false, CONF = null, CUR = null, EV = null, RS = [], UNS = [], TICK = 0;
-function stopAll() { UNS.forEach(function (u) { try { u(); } catch (e) { } }); try { if (UNS.evU) UNS.evU(); if (UNS.rsU) UNS.rsU(); } catch (e) { } UNS = []; CUR = null; EV = null; RS = []; DUESW = null; clearInterval(TICK); }
-function watchEvent(after) {
-  UNS.push(D("state/cur").onSnapshot(function (s) {
-    var c = data(s), id = c && c.e;
-    if (id === CUR && (EV || !id)) { after(); return; } CUR = id; EV = null; RS = [];
-    if (UNS.evU) UNS.evU(); if (UNS.rsU) UNS.rsU();
-    if (!id) { after(); return; }
-    UNS.evU = D("events/" + id).onSnapshot(function (es) { EV = data(es); if (EV) EV.id = id; after(); }, function () { });
-    UNS.rsU = watchCol("events/" + id + "/rsvp", function (a) { RS = a; after(); });
-  }, function () { after(); }));
+function stopAll() { UNS.forEach(function (u) { try { u(); } catch (e) { } }); UNS = []; CUR = null; EV = null; RS = []; EVS = []; DUESW = null; clearInterval(TICK); }
+// several lists at once: every live list is watched; EV / RS = the one on screen
+var EVS = [], RSM = {}, RSW = {}, SEL = "";
+try { SEL = localStorage.getItem("mstSel") || ""; } catch (e) { }
+// a list is deleted by itself on the first Saturday 11:55 am after it opens
+function satDel(t) { var d = new Date(t), c = new Date(d.getFullYear(), d.getMonth(), d.getDate() + ((6 - d.getDay() + 7) % 7), 11, 55); if (c.getTime() <= t) c.setDate(c.getDate() + 7); return c.getTime(); }
+function evDelAt(e) { return e.delAt ? ms(e.delAt) : satDel(ms(e.closeAt) || Date.now()); }
+function evLive(e) { if (!e || !e.closeAt) return false; if (Date.now() >= evDelAt(e)) return false; if (!e.delAt && e.id !== CUR && Date.now() >= ms(e.closeAt)) return false; return true; }
+function evStartOf(e) { return e.startAt ? ms(e.startAt) : 0; }
+function evPhaseOf(e) { var n = Date.now(); return n < evStartOf(e) ? "soon" : n < ms(e.closeAt) ? "open" : "shut"; }
+function liveEvs() { return EVS.filter(evLive).sort(function (a, b) { return (evStartOf(a) || ms(a.openAt) || 0) - (evStartOf(b) || ms(b.openAt) || 0); }); }
+function pickEv() {
+  var live = liveEvs(), cur = live.filter(function (e) { return e.id === SEL; })[0];
+  if (!cur) { var rank = { open: 0, soon: 1, shut: 2 }; cur = live.slice().sort(function (a, b) { return rank[evPhaseOf(a)] - rank[evPhaseOf(b)]; })[0] || null; }
+  EV = cur; RS = EV ? RSM[EV.id] || [] : [];
 }
+function selEv(id) { SEL = id; try { localStorage.setItem("mstSel", id); } catch (e) { } pickEv(); PHASE = ""; }
+function watchEvent(after) {
+  function redo() { pickEv(); after(); }
+  UNS.push(D("state/cur").onSnapshot(function (s) { var c = data(s); CUR = (c && c.e) || ""; redo(); }, function () { }));
+  UNS.push(watchCol("events", function (a) {
+    EVS = a;
+    a.forEach(function (e) { if (!RSW[e.id] && evLive(e)) RSW[e.id] = watchCol("events/" + e.id + "/rsvp", function (r) { RSM[e.id] = r; redo(); }); });
+    for (var k in RSW) if (!a.some(function (e) { return e.id === k; })) { try { RSW[k](); } catch (x) { } delete RSW[k]; delete RSM[k]; }
+    redo();
+    if (ROLE === "owner") cleanEvents();
+  }, function () { EVS = []; redo(); }));
+  UNS.push(function () { for (var k in RSW) { try { RSW[k](); } catch (x) { } } RSW = {}; RSM = {}; });
+}
+// owner's phone (and an organiser for his own slot) removes lists after their Saturday 11:55 am, and old replaced lists
+var CLEANING = false, CLEANAGAIN = false, CLEANED = {};
+async function cleanEvents() {
+  if (CLEANING) { CLEANAGAIN = true; return; } CLEANING = true;
+  try {
+    var old = EVS.filter(function (e) { return !evLive(e) && !CLEANED[e.id]; }), n = 0;
+    for (var i = 0; i < old.length; i++) { CLEANED[old[i].id] = 1; try { await dropEvent(old[i].id); n++; } catch (x) { } }
+    if (n) logA("auto", n + " old list" + (n > 1 ? "s" : ""));
+  } catch (e) { } finally { CLEANING = false; }
+  if (CLEANAGAIN) { CLEANAGAIN = false; cleanEvents(); }
+}
+async function dropEvent(eid) {
+  var rs = await fs.collection("events/" + eid + "/rsvp").get(), ids = [];
+  rs.forEach(function (d) { ids.push(d.id); });
+  for (var i = 0; i < ids.length; i++) await D("events/" + eid + "/rsvp/" + ids[i]).delete();
+  await D("events/" + eid).delete();
+}
+// list tabs when more than one list is live
+function evTabs() {
+  var L = liveEvs(); if (L.length < 2) return "";
+  return '<div class="evtabs" id="evTabs">' + L.map(function (e) {
+    var ph = evPhaseOf(e), me = ADMIN ? null : (RSM[e.id] || []).filter(function (r) { return r.id === MEUID; })[0];
+    var ic = ADMIN ? (ph === "soon" ? "⏳" : ph === "open" ? "🟢" : "🔒") : me ? (me.st === "in" ? "✅" : "❌") : ph === "soon" ? "⏳" : ph === "open" ? "👉" : "🔒";
+    return '<button class="evtab' + (EV && e.id === EV.id ? " on" : "") + '" data-ev="' + e.id + '"><b>' + ic + " " + esc(e.when || e.t || "Match") + "</b><small>" + esc(ph === "soon" ? "opens " + dayHm(evStartOf(e)) : ph === "open" ? "open till " + hm(ms(e.closeAt)) : "locked") + "</small></button>";
+  }).join("") + "</div>";
+}
+document.addEventListener("click", function (e) { var b = e.target && e.target.closest ? e.target.closest("[data-ev]") : null; if (!b) return; selEv(b.getAttribute("data-ev")); if (ADMIN) drawAdmin(); else drawPlayer(); });
 // a list can be scheduled: players see it with a countdown, In / Out works from startAt till closeAt
 function evStart() { return EV ? (EV.startAt ? ms(EV.startAt) : 0) : 0; }
 function evSoon() { return !!EV && Date.now() < evStart(); }
 function evOpen() { return !!EV && !evSoon() && Date.now() < ms(EV.closeAt); }
 function dayHm(t) { var d = new Date(t), n = new Date(), tm = new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1); return (d.toDateString() === n.toDateString() ? "today" : d.toDateString() === tm.toDateString() ? "tomorrow" : d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })) + " " + hm(t); }
-function evWindow() { return EV && EV.startAt ? hm(evStart()) + " – " + hm(ms(EV.closeAt)) + " (" + dayHm(evStart()).replace(/ \d+:\d+ [ap]m$/, "") + ")" : ""; }
+function evWindow() {
+  if (!EV || !EV.startAt) return "";
+  var a = evStart(), b = ms(EV.closeAt);
+  return new Date(a).toDateString() === new Date(b).toDateString() ? hm(a) + " – " + hm(b) + " (" + dayHm(a).replace(/ \d+:\d+ [ap]m$/, "") + ")" : dayHm(a) + " – " + dayHm(b);
+}
 function timerBox(id) {
   var soon = evSoon(), open = evOpen();
   return '<div class="sub">' + (soon ? "List opens in" : open ? "Closes in" : "List locked") + '</div><div class="big timer" id="' + id + '">' + (soon ? left(evStart()) : open ? left(ms(EV.closeAt)) : "🔒 " + hm(ms(EV.closeAt))) + "</div>";
@@ -223,7 +272,7 @@ function drawPlayer() {
   h += dueCard(MYDUE);
   if (!EV) { $("app").innerHTML = h + '<div class="card"><h2>No match open right now</h2><div class="sub">When the group says the list is open, open this app again.</div></div>'; return; }
   var L = split(RS, EV.slots || 20), mine = myRow(), open = evOpen();
-  h += '<div class="card"><h2>' + esc(EV.t || "Match") + "</h2>" + (EV.when ? '<div class="sub">📅 ' + esc(EV.when) + "</div>" : "") +
+  h += evTabs() + '<div class="card"><h2>' + esc(EV.t || "Match") + "</h2>" + (EV.when ? '<div class="sub">📅 ' + esc(EV.when) + "</div>" : "") +
     (EV.startAt ? '<div class="sub">🕔 In / Out: <b>' + esc(evWindow()) + "</b></div>" : "") +
     '<div class="row" style="margin-top:8px"><div class="grow">' + timerBox("pTimer") + '</div><div style="text-align:right"><div class="sub">Spots</div><div class="big">' + L.play.length + "/" + (EV.slots || 20) + "</div></div></div>";
   var you = mine ? (mine.mk ? "🚩 " + (MKL[mine.mk] || mine.mk) : mine.st === "in" ? (L.play.indexOf(mine) >= 0 ? "✅ You're in" : L.wait.indexOf(mine) >= 0 ? "⏳ You're on waiting #" + (L.wait.indexOf(mine) + 1) : "🔴 In – waiting for verification") : "❌ You said you can't come") : "You haven't answered yet";
@@ -244,7 +293,7 @@ function drawPlayer() {
 }
 
 /* ================= ADMIN (owner + organisers) ================= */
-var MYJC = "", UNTIL = 0, ENDED = false, U = null, ROLE = null, ORG = null, PERM = {}, PL = [], ORGS = [], OPS = {}, LOG = [], TAB = "match", MYNAME = "";
+var MYLN = 1, MYJC = "", UNTIL = 0, ENDED = false, U = null, ROLE = null, ORG = null, PERM = {}, PL = [], ORGS = [], OPS = {}, LOG = [], TAB = "match", MYNAME = "";
 function can(p) { return ROLE === "owner" || !!PERM[p]; }
 // organisers can't undo what the owner decided (owner unverify / block puts an owner lock: ol)
 // organisers block / unblock only players who joined with their own invite code
@@ -297,7 +346,7 @@ async function adminStart() {
   }
   if (!od.ok) { msgCard("⏳ Waiting for approval", "Your request reached the owner. Open this again after he approves you."); return; }
   ORG = od; MYNAME = od.n;
-  UNS.push(D("orgPerms/" + od.key).onSnapshot(function (s) { var d = data(s); PERM = (d && d.p) || {}; MYJC = (d && d.jc) || ""; UNTIL = d ? ms(d.until) : 0; if (UNTIL && Date.now() >= UNTIL) { PERM = {}; ENDED = true; stopAll(); msgCard("🔄 Admin updated", "The admin part has a new update. Ask the owner for the update file, then open it again."); return; } drawAdmin(); }, function () { PERM = {}; drawAdmin(); }));
+  UNS.push(D("orgPerms/" + od.key).onSnapshot(function (s) { var d = data(s); PERM = (d && d.p) || {}; MYJC = (d && d.jc) || ""; MYLN = d && d.ln > 0 ? Math.min(9, d.ln) : 1; UNTIL = d ? ms(d.until) : 0; if (UNTIL && Date.now() >= UNTIL) { PERM = {}; ENDED = true; stopAll(); msgCard("🔄 Admin updated", "The admin part has a new update. Ask the owner for the update file, then open it again."); return; } drawAdmin(); }, function () { PERM = {}; drawAdmin(); }));
   commonWatch();
 }
 function msgCard(t, s) { $("app").innerHTML = head("Admin") + '<div class="card fade"><h2>' + esc(t) + '</h2><div class="sub">' + esc(s) + '</div><div class="acts" style="margin-top:12px"><button class="btn sm" id="sOut">Sign out</button><button class="btn sm" id="sPl">← Player view</button></div></div>'; $("sOut").onclick = function () { auth.signOut(); }; $("sPl").onclick = toPlayer; }
@@ -362,7 +411,7 @@ async function ownerGo() {
 async function applySync(s) {
   var arr; try { arr = JSON.parse(decodeURIComponent(escape(atob(s.replace(/-/g, "+").replace(/_/g, "/"))))); } catch (e) { toast("Access link is broken – open it again from the Tool"); return; }
   var n = 0;
-  for (var i = 0; i < arr.length; i++) { var x = arr[i]; if (!x || !/^[0-9a-f]{24}$/.test(x.k)) continue; var p = {}; PERMS.forEach(function (q) { p[q[0]] = !!(x.p && x.p[q[0]]); }); var od = { n: String(x.n || "").slice(0, 40), p: p, jc: /^[A-Z0-9]{4,8}$/.test(x.jc || "") ? x.jc : "" }; od.until = TS.fromMillis(x.u > 0 ? Math.min(x.u, 4102444800000) : 0); try { await D("orgPerms/" + x.k).set(od); n++; } catch (e) { fail(e); return; } }
+  for (var i = 0; i < arr.length; i++) { var x = arr[i]; if (!x || !/^[0-9a-f]{24}$/.test(x.k)) continue; var p = {}; PERMS.forEach(function (q) { p[q[0]] = !!(x.p && x.p[q[0]]); }); var od = { n: String(x.n || "").slice(0, 40), p: p, jc: /^[A-Z0-9]{4,8}$/.test(x.jc || "") ? x.jc : "", ln: Math.max(1, Math.min(5, Math.floor(+x.ln || 1))) }; od.until = TS.fromMillis(x.u > 0 ? Math.min(x.u, 4102444800000) : 0); try { await D("orgPerms/" + x.k).set(od); n++; } catch (e) { fail(e); return; } }
   logA("sync", n + " organisers"); toast("Organiser access updated (" + n + ")");
 }
 var DUESP = null, LVIEW = {}, DUESL = [], DUESW = null;
@@ -470,11 +519,14 @@ function drawAdmin() {
 }
 function matchTab() {
   var h = "";
-  if (can("invite")) h += '<button class="btn pri wide" data-a="new">➕ New invite</button>';
+  if (can("invite")) {
+    if (ROLE === "owner") h += '<button class="btn pri wide" data-a="new">➕ New invite</button>';
+    else { var used = mySlots().used.length; h += used < MYLN ? '<button class="btn pri wide" data-a="new">➕ New invite <small>(' + used + "/" + MYLN + ")</small></button>" : '<div class="note" id="slotFull">📋 You have ' + used + " of " + MYLN + " list" + (MYLN > 1 ? "s" : "") + ". A new one is possible after the owner deletes yours – lists go by themselves on Saturday 11:55 am.</div>"; }
+  }
   if (!EV) return h + '<div class="card"><div class="sub">No invite yet.' + (can("invite") ? " Tap New invite." : "") + "</div></div>";
   var open = evOpen(), L = split(RS, EV.slots || 20);
-  h += '<div class="card"><h2>' + esc(EV.t || "Match") + "</h2>" + (EV.when ? '<div class="sub">📅 ' + esc(EV.when) + "</div>" : "") +
-    (EV.startAt ? '<div class="sub">🕔 In / Out: <b>' + esc(evWindow()) + "</b></div>" : "") +
+  h += evTabs() + '<div class="card"><h2>' + esc(EV.t || "Match") + "</h2>" + (EV.when ? '<div class="sub">📅 ' + esc(EV.when) + "</div>" : "") +
+    (EV.startAt ? '<div class="sub">🕔 In / Out: <b>' + esc(evWindow()) + "</b></div>" : "") + '<div class="sub">🗑 Auto delete: ' + esc(dayHm(evDelAt(EV))) + "</div>" +
     '<div class="row" style="margin-top:8px"><div class="grow">' + timerBox("aTimer") + '</div><div style="text-align:right"><div class="sub">Playing</div><div class="big">' + L.play.length + "/" + (EV.slots || 20) + "</div></div></div>" +
     '<div class="acts">' + (can("invite") ? '<button class="btn sm" data-a="share">📤 Send to group</button>' : "") + '<button class="btn sm" data-a="copy">📋 Copy list</button>' +
     (can("time") ? (evSoon() ? '<button class="btn sm ok" data-a="startNow">▶ Open now</button>' : "") + '<button class="btn sm" data-a="ext">⏱ +15 min</button>' + (open || evSoon() ? '<button class="btn sm" data-a="close">🔒 Close now</button>' : "") : "") + (ROLE === "owner" ? '<button class="btn sm bad" data-a="evDel">🗑 Delete invite</button>' : "") + "</div></div>";
@@ -554,7 +606,7 @@ function orgsTab() {
   h += '<div class="sec">Organisers</div><div class="card">' + (okd.length ? okd.map(function (o) { var p = (OPS[o.key] && OPS[o.key].p) || {}, on = PERMS.filter(function (q) { return p[q[0]]; }).map(function (q) { return q[1]; }); return '<div class="li"><div class="grow"><div class="nm">' + esc(o.n) + '</div><div class="sub">' + esc(o.em) + '</div><div class="sub">' + (on.length ? esc(on.join(" · ")) : "No access") + '</div><div class="acts"><button class="btn sm bad" data-a="oDel" data-id="' + o.id + '">Remove access</button></div></div></div>'; }).join("") : '<div class="sub">No organisers yet.</div>') + "</div>";
   return h;
 }
-var ACTW = { sync: "Organiser access updated", logins: "New logins", inv: "New invite", dues: "Sent payments", link: "Linked", unlink: "Unlinked", auto: "Linked by number", evdel: "Deleted invite", start: "Opened the list early", ext: "Time +15 min", close: "Closed the list", ver: "Verified", unver: "Unverified", block: "Blocked", unblock: "Unblocked", tlist: "Team list only", ren: "Renamed", moved: "Login moved", del: "Deleted login", mark: "Marked", unmark: "Removed mark", mok: "Confirmed mark", mno: "Rejected mark", ook: "Approved organiser", odel: "Removed organiser" };
+var ACTW = { sync: "Organiser access updated", logins: "New logins", inv: "New invite", dues: "Sent payments", link: "Linked", unlink: "Unlinked", auto: "Linked by number", evdel: "Deleted invite", start: "Opened the list early", auto: "Auto-deleted", ext: "Time +15 min", close: "Closed the list", ver: "Verified", unver: "Unverified", block: "Blocked", unblock: "Unblocked", tlist: "Team list only", ren: "Renamed", moved: "Login moved", del: "Deleted login", mark: "Marked", unmark: "Removed mark", mok: "Confirmed mark", mno: "Rejected mark", ook: "Approved organiser", odel: "Removed organiser" };
 function logTab() { return '<div class="card">' + (LOG.length ? LOG.map(function (l) { var t = ms(l.t); return '<div class="li"><div class="grow"><div class="nm" style="white-space:normal">' + esc(l.bn) + " · " + esc(ACTW[l.a] || l.a) + (l.x ? ": " + esc(l.x) : "") + '</div><div class="sub">' + (t ? new Date(t).toLocaleString() : "") + "</div></div></div>"; }).join("") : '<div class="sub">Nothing yet.</div>') + "</div>"; }
 function rsv(id) { for (var i = 0; i < RS.length; i++) if (RS[i].id === id) return RS[i]; return null; }
 function sheet(html) { var d = document.createElement("div"); d.id = "sheet"; d.setAttribute("style", "position:fixed;inset:0;background:var(--scrim);display:flex;align-items:flex-end;justify-content:center;z-index:9"); d.innerHTML = '<div class="card fade" style="width:100%;max-width:560px;margin:0;border-radius:18px 18px 0 0;max-height:88vh;overflow:auto">' + html + "</div>"; d.onclick = function (e) { if (e.target === d) d.remove(); }; document.body.appendChild(d); return d; }
@@ -566,9 +618,8 @@ async function act(a, id, el) {
     if (a === "copy") return copy(listText(EV, split(RS, EV.slots || 20)));
     if (a === "evDel") {
       if (!(await ask("Delete this invite and its whole list? Use it for test lists.", "Delete"))) return;
-      var eid = EV.id, et = EV.t, ids = RS.map(function (r) { return r.id; });
-      for (var di = 0; di < ids.length; di++) await D("events/" + eid + "/rsvp/" + ids[di]).delete();
-      await D("events/" + eid).delete(); await D("state/cur").set({ e: "" });
+      var eid = EV.id, et = EV.t;
+      await dropEvent(eid); if (CUR === eid) await D("state/cur").set({ e: "" });
       logA("evdel", et); toast("Invite deleted"); return;
     }
     if (a === "ext") { var base = Math.max(Date.now(), ms(EV.closeAt), evStart()); await D("events/" + EV.id).update({ closeAt: TS.fromMillis(base + 15 * 60000) }); logA("ext", EV.t); return toast("List open 15 more minutes"); }
@@ -606,6 +657,13 @@ async function verify(uid, on) {
   if (EV && rsv(uid)) await D("events/" + EV.id + "/rsvp/" + uid).update({ v: on });
   logA(on ? "ver" : "unver", p ? p.n : uid); toast((p ? p.n : "Player") + (on ? " verified" : " unverified"));
 }
+// organisers: lists live in fixed slots o_<uid>_0.., so the server can count them (rules)
+function mySlots() {
+  var pre = "o_" + (U ? U.uid : "") + "_", used = [], dead = [], free = -1, i;
+  EVS.forEach(function (e) { if (e.id.indexOf(pre) === 0) (evLive(e) ? used : dead).push(e); });
+  for (i = 0; i < MYLN; i++) if (!used.some(function (e) { return e.id === pre + i; })) { free = i; break; }
+  return { pre: pre, used: used, dead: dead, free: free };
+}
 function ymd(d) { return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2); }
 function newInvite() {
   var last = {}; try { last = JSON.parse(localStorage.getItem("ssInvLast") || "{}"); } catch (e) { }
@@ -638,6 +696,7 @@ function newInvite() {
       "Everyone sees it now with a countdown. ✅ In / ❌ Out works <b>" + esc(dayHm(Math.max(tm.s, Date.now()))) + " – " + esc(hm(tm.e)) + "</b>" + (tm.s <= Date.now() ? " (starts now)" : "") + ". After that the list is locked.";
     q("#nGo").textContent = mode === "now" || (tm && tm.s <= Date.now()) ? "Open list" : "📅 Set the list";
   }
+  var t0 = times(); if (t0 && t0.e <= Date.now()) q("#nDay").value = ymd(new Date(Date.now() + 86400000));   // today's window is over -> tomorrow
   Array.prototype.forEach.call(q("#nM").querySelectorAll("button"), function (b) { b.onclick = function () { mode = b.getAttribute("data-m"); paint(); }; });
   ["#nDay", "#nSt", "#nEt"].forEach(function (x) { q(x).oninput = paint; q(x).onchange = paint; });
   paint();
@@ -649,12 +708,18 @@ function newInvite() {
     this.disabled = true;
     try {
       var id = "e" + Date.now().toString(36), ev = { t: t, when: w, slots: s, openAt: FV.serverTimestamp(), by: U.uid };
+      if (ROLE !== "owner") {
+        var sl = mySlots(); if (sl.free < 0) { this.disabled = false; toast("You already have " + MYLN + " list" + (MYLN > 1 ? "s" : "")); return; }
+        id = sl.pre + sl.free;
+        if (sl.dead.some(function (e) { return e.id === id; })) await dropEvent(id);   // last week's list in this slot (after its Saturday)
+      }
       if (mode === "plan") { if (tm.s > Date.now()) ev.startAt = TS.fromMillis(tm.s); ev.closeAt = TS.fromMillis(tm.e); }
       else ev.closeAt = TS.fromMillis(Date.now() + d * 60000);
+      ev.delAt = TS.fromMillis(satDel(ms(ev.closeAt)));
       await D("events/" + id).set(ev);
-      await D("state/cur").set({ e: id });
+      await D("state/cur").set({ e: id }); selEv(id); drawAdmin();
       try { localStorage.setItem("ssInvLast", JSON.stringify({ t: t, w: w, s: s, d: d, m: mode, st: q("#nSt").value, et: q("#nEt").value })); } catch (e) { }
-      logA("inv", t + (w ? " · " + w : "") + (ev.startAt ? " · opens " + dayHm(tm.s) : "")); sh.remove();
+      logA("inv", t + (w ? " · " + w : "") + (ev.startAt ? " · opens " + dayHm(tm.s) : "") + " · auto delete " + dayHm(ms(ev.delAt))); sh.remove();
       toast(ev.startAt ? "List set · opens " + dayHm(tm.s) + " – send it to the group" : "List is open · now send it to the group");
     } catch (e) { this.disabled = false; fail(e); }
   };
