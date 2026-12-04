@@ -167,9 +167,20 @@ function a2hs() {
   return '<div class="note" id="a2hs" style="display:flex;gap:8px;align-items:flex-start"><div class="grow">📲 <b>Add to Home Screen</b><br>Tap Share <b>⬆️</b> below → <b>Add to Home Screen</b>. Then open My Soccer Team from that icon.</div><button class="btn sm" id="a2x" aria-label="Close">✕</button></div>';
 }
 document.addEventListener("click", function (e) { if (e.target && e.target.id === "a2x") { try { localStorage.setItem("mstA2hs", "1"); } catch (x) { } var n = document.getElementById("a2hs"); if (n) n.remove(); } });
+// WhatsApp verify code: 4 digits made from the login id (same on every screen, nothing stored)
+function vcode(uid) { var h = 7; uid = String(uid || ""); for (var i = 0; i < uid.length; i++) h = (h * 31 + uid.charCodeAt(i)) % 1000003; return String(1000 + h % 9000); }
+function vText(n, uid) { return "✅ My Soccer Team verify\nName: " + n + "\nCode: " + vcode(uid) + "\n(sent from my own WhatsApp number)"; }
+// the web link is for iPhone; Android players use the app (APK)
+function androidWeb() { return !NB && /Android/i.test(navigator.userAgent || ""); }
+// team list check: the owner's phone compares each login with the Squad Split list
+var TKL = { ok: ["c-ok", "🟢 Squad: "], name: ["c-w", "⚠️ Name ≠ squad: "], none: ["c-bad", "🔴 Not in team list"], dup: ["c-w", "⚠️ Same number"] };
+function tkChip(p) { if (!CONF || !CONF.tc) return ""; var t = TKL[p.tk]; if (!t) return ' <span class="chip c-m">⏳ Not checked</span>'; return ' <span class="chip ' + t[0] + '">' + esc(t[1] + (p.tk === "ok" || p.tk === "name" ? p.ts || "" : "")) + "</span>"; }
+function nameOk(login, squad) { var a = norm(login).split(" "), b = norm(squad).split(" "); if (!a[0] || !b[0]) return false; if (a[0] === b[0]) return true; return norm(login).indexOf(norm(squad)) >= 0 || norm(squad).indexOf(norm(login)) >= 0; }
+document.addEventListener("click", function (e) { if (e.target && e.target.closest && e.target.closest("#pWa") && ME) wa(vText(ME.n, MEUID)); });
 function drawPlayer() {
   var h = head("My Soccer Team") + a2hs();
   if (!CONF || !CONF.pk) { $("app").innerHTML = h + '<div class="card"><div class="sub">The app is not set up yet. Ask the admin.</div></div>'; return; }
+  if (androidWeb()) { $("app").innerHTML = h + '<div class="card" id="andOnly"><h2>📱 Android? Use the app</h2><div class="sub">This link is for iPhone. On Android, install the <b>My Soccer Team</b> app – ask the admin or your organiser to send it on WhatsApp.</div></div>'; return; }
   if (!ME) {
     if (CONF.newLogins === false) { $("app").innerHTML = h + '<div class="card"><h2>🔒 New logins are closed</h2><div class="sub">Ask the admin to open new logins, then try again.</div></div>'; return; }
     $("app").innerHTML = h + '<div class="card fade"><h2>One-time login</h2><div class="sub">Do this once. After that this phone remembers you.</div>' +
@@ -191,7 +202,11 @@ function drawPlayer() {
   var st = ME.st === "ok" ? '<span class="chip c-ok">Verified</span>' : ME.st === "blocked" ? '<span class="chip c-bad">Blocked</span>' : '<span class="chip c-bad">Not verified</span>';
   h += '<div class="sub">Hi <b>' + esc(ME.n) + "</b> " + st + "</div>";
   if (ME.st === "blocked") { $("app").innerHTML = h + '<div class="card"><div class="sub">Your access is blocked. Talk to the admin.</div></div>'; return; }
-  if (ME.st !== "ok") h += '<div class="note warnb">You can say In now, but you are counted only after the admin verifies you.</div>';
+  var notList = ME.st !== "ok" && ME.tk === "none" && CONF && CONF.tc;
+  if (notList) h += '<div class="note warnb" id="pNotList">🔴 <b>Your number is not in the team list.</b><br>Talk to the admin' + (CONF.tl ? " – until then you can't say In." : ".") + "</div>";
+  else if (ME.st !== "ok" && (ME.tk === "dup" || ME.tk === "name") && CONF && CONF.tc) h += '<div class="note warnb">⏳ The admin is checking your login.</div>';
+  if (ME.st !== "ok") h += (notList && CONF.tl ? "" : '<div class="note warnb">You can say In now, but you are counted only after the admin verifies you.</div>') +
+    '<div class="card" id="pVer"><div class="sub">📲 Verify with WhatsApp</div><div class="row" style="margin-top:6px"><div class="grow"><div class="sub">Your code</div><div class="big" id="pCode">' + vcode(MEUID) + '</div></div><button class="btn pri" id="pWa">📲 Send on WhatsApp</button></div><div class="sub" style="margin-top:6px">Send it to the admin' + (ME.via ? " or your organiser" : "") + ' from <b>your own</b> WhatsApp. It proves the number is yours.</div></div>';
   h += dueCard(MYDUE);
   if (!EV) { $("app").innerHTML = h + '<div class="card"><h2>No match open right now</h2><div class="sub">When the group says the list is open, open this app again.</div></div>'; return; }
   var L = split(RS, EV.slots || 20), mine = myRow(), open = evOpen();
@@ -200,6 +215,7 @@ function drawPlayer() {
   var you = mine ? (mine.mk ? "🚩 " + (MKL[mine.mk] || mine.mk) : mine.st === "in" ? (L.play.indexOf(mine) >= 0 ? "✅ You're in" : L.wait.indexOf(mine) >= 0 ? "⏳ You're on waiting #" + (L.wait.indexOf(mine) + 1) : "🔴 In – waiting for verification") : "❌ You said you can't come") : "You haven't answered yet";
   h += '<div class="note">' + esc(you) + "</div>";
   var red = isRed(MYDUE) && !(mine && mine.st === "in");
+  if (notList && CONF.tl && open && !(mine && mine.mk) && !(mine && mine.st === "in")) { h += '<div class="two"><button class="btn bad" id="pOut"' + (mine && mine.st === "out" ? " disabled" : "") + ">❌ Can't come</button></div></div>" + '<div class="card">' + listHtml(L, EV.slots || 20) + "</div>"; $("app").innerHTML = h; $("pOut").onclick = async function () { this.disabled = true; try { await D("events/" + EV.id + "/rsvp/" + MEUID).set({ n: ME.n, st: "out", at: FV.serverTimestamp(), v: false }); } catch (e) { fail(e); } }; return; }
   if (open && !(mine && mine.mk) && red) h += '<div class="note warnb" id="pRed">🔴 <b>Clear your payment first.</b><br>You have ' + MYDUE.c + ' payments pending. Pay at least one (or all) – after the admin updates, the ✅ I\'m in button comes back.</div><div class="two"><button class="btn" id="pPay">💰 Pay now</button><button class="btn bad" id="pOut"' + (mine && mine.st === "out" ? " disabled" : "") + ">❌ Can't come</button></div>";
   else if (open && !(mine && mine.mk)) h += '<div class="two"><button class="btn ok" id="pIn"' + (mine && mine.st === "in" ? " disabled" : "") + ">✅ I'm in</button><button class=\"btn bad\" id=\"pOut\"" + (mine && mine.st === "out" ? " disabled" : "") + ">❌ Can't come</button></div>";
   else if (!open) h += '<div class="sub">The list is locked. To change anything now, talk to the admin.</div>';
@@ -218,6 +234,7 @@ function can(p) { return ROLE === "owner" || !!PERM[p]; }
 // organisers can't undo what the owner decided (owner unverify / block puts an owner lock: ol)
 // organisers block / unblock only players who joined with their own invite code
 function ownPl(uid) { if (ROLE === "owner") return true; var p = plName(uid); return !!MYJC && !!p && p.via === MYJC && !p.ol; }
+function tkOk(uid) { if (ROLE === "owner" || !CONF || !CONF.tc) return true; var p = plName(uid); return !!p && p.tk === "ok"; }
 function canVer(uid) { if (ROLE === "owner") return true; var p = plName(uid); return can("verify") && !!MYJC && !!p && p.via === MYJC && !p.ol; }
 function anyMark() { return can("absent") || can("drop") || can("remove"); }
 function logA(a, x) { D("log/" + Date.now() + "_" + Math.random().toString(36).slice(2, 7)).set({ by: U.uid, bn: String(MYNAME).slice(0, 40), a: a, x: String(x || "").slice(0, 120), t: FV.serverTimestamp() }).catch(function () { }); }
@@ -278,7 +295,7 @@ function noAccess() {
 function commonWatch() {
   CONF = null;
   UNS.push(D("config/main").onSnapshot(function (s) { CONF = data(s); drawAdmin(); }, function () { }));
-  UNS.push(watchCol("players", function (a) { PL = a; drawAdmin(); }, function () { PL = []; }));
+  UNS.push(watchCol("players", function (a) { PL = a; drawAdmin(); if (ROLE === "owner") teamCheckSoon(); }, function () { PL = []; }));
   watchEvent(drawAdmin);
   startTick(function () { var t = $("aTimer"); if (!t || !EV) return; if (evOpen()) { t.textContent = left(ms(EV.closeAt)); WASOPEN = true; } else if (WASOPEN) { WASOPEN = false; drawAdmin(); } });
 }
@@ -318,7 +335,7 @@ function askPass(w) {
 async function ownerGo() {
   if (H.sync) { await applySync(H.sync); H.sync = ""; }
   var dq = H.dues; H.dues = "";
-  UNS.push(D("ownerData/dues").onSnapshot(function (x) { var d = data(x); DUESP = null; try { DUESP = d && d.j ? JSON.parse(d.j) : null; } catch (e) { } drawAdmin(); }, function () { }));
+  UNS.push(D("ownerData/dues").onSnapshot(function (x) { var d = data(x); DUESP = null; try { DUESP = d && d.j ? JSON.parse(d.j) : null; } catch (e) { } drawAdmin(); teamCheckSoon(); }, function () { }));
   UNS.push(D("ownerData/lview").onSnapshot(function (x) { var d = data(x); LVIEW = (d && d.m) || {}; drawAdmin(); }, function () { }));
   UNS.push(watchCol("orgs", function (a) { ORGS = a; drawAdmin(); }));
   UNS.push(watchCol("orgPerms", function (a) { OPS = {}; a.forEach(function (x) { OPS[x.id] = x; }); drawAdmin(); }));
@@ -341,7 +358,7 @@ async function applyDues(str) {
   if (!P || !P.t || !Array.isArray(P.s)) { toast("Dues link is broken – send it again from Squad Split"); return; }
   P.s = P.s.filter(function (x) { return Array.isArray(x) && x[0] && x[1]; }).map(function (x) { return [String(x[0]).slice(0, 40), String(x[1]).slice(0, 60), last10(x[2]), Math.max(0, Math.round((+x[3] || 0) * 100) / 100), String(x[4] || "").slice(0, 80), Math.max(0, +x[5] || 0), Math.max(0, Math.min(99, Math.floor(+x[6] || 0)))]; });
   var pt = P.pt || {}; P.pt = { n: String(pt.n || "").slice(0, 40), u: /^[\w.\-]{2,}@[\w.\-]{2,}$/.test(pt.u || "") ? pt.u : "", p: String(pt.p || "").replace(/[^\d+ ]/g, "").slice(0, 16) };
-  try { await D("ownerData/dues").set({ j: JSON.stringify(P), t: P.t }); DUESP = P; var r = await relink(); logA("dues", r.sent + " players"); toast("Dues sent to " + r.sent + " player" + (r.sent === 1 ? "" : "s") + (r.off ? " · " + r.off + " not linked" : "")); TAB = "pend"; drawAdmin(); } catch (e) { fail(e); }
+  try { await D("ownerData/dues").set({ j: JSON.stringify(P), t: P.t }); DUESP = P; if (!CONF || !CONF.tc) await D("config/main").update({ tc: true }); var r = await relink(); logA("dues", r.sent + " players"); toast("Dues sent to " + r.sent + " player" + (r.sent === 1 ? "" : "s") + (r.off ? " · " + r.off + " not linked" : "")); TAB = "pend"; drawAdmin(); } catch (e) { fail(e); }
 }
 // link every app login to a squad player: owner's own link first, else by mobile number
 async function relink() {
@@ -358,8 +375,31 @@ async function relink() {
     else { if (how === "off") lv[p.id] = ["", "", "off"]; res.off++; try { await D("dues/" + p.id).delete(); } catch (e) { } }
   }
   await D("ownerData/lview").set({ m: lv }); LVIEW = lv;
+  await teamCheck(pls, links);
   return res;
 }
+// 🟢 squad match · ⚠️ name differs · 🔴 not in team list · ⚠️ same number – worked out on the owner's phone only
+var TCB = false, TCT = null;
+async function teamCheck(pls, links) {
+  if (ROLE !== "owner" || !PRIV || !DUESP || TCB) return;
+  TCB = true;
+  try {
+    pls = pls || PL.slice();
+    if (!links) { var ld = data(await D("ownerData/links").get()); links = (ld && ld.m) || {}; }
+    var byPh = {}, byId = {}, ph = {}, cnt = {}, i;
+    DUESP.s.forEach(function (x) { byId[x[0]] = x; if (x[2]) byPh[x[2]] = x; });
+    for (i = 0; i < pls.length; i++) { var n = last10(await openPhone(pls[i].enc)); ph[pls[i].id] = n; if (n) cnt[n] = (cnt[n] || 0) + 1; }
+    for (i = 0; i < pls.length; i++) {
+      var p = pls[i], man = links[p.id], x = man && man !== "-" ? byId[man] : null, k, nm = "";
+      if (ph[p.id] && cnt[ph[p.id]] > 1) k = "dup";
+      else if (x) { k = "ok"; nm = x[1]; }
+      else if (man !== "-" && ph[p.id] && byPh[ph[p.id]]) { x = byPh[ph[p.id]]; nm = x[1]; k = nameOk(p.n, x[1]) ? "ok" : "name"; }
+      else k = "none";
+      if (p.tk !== k || (p.ts || "") !== nm) await D("players/" + p.id).update({ tk: k, ts: nm });
+    }
+  } catch (e) { } finally { TCB = false; }
+}
+function teamCheckSoon() { clearTimeout(TCT); TCT = setTimeout(function () { teamCheck(); }, 1200); }
 function linkSheet(uid) {
   var p = plName(uid); if (!p || !DUESP) return;
   var cur = LVIEW[uid] || [], rows = DUESP.s.slice().sort(function (a, b) { return a[1].localeCompare(b[1]); });
@@ -410,6 +450,7 @@ function drawAdmin() {
   Array.prototype.forEach.call(document.querySelectorAll("[data-tab]"), function (b) { b.onclick = function () { TAB = b.getAttribute("data-tab"); drawAdmin(); }; });
   Array.prototype.forEach.call(document.querySelectorAll("[data-a]"), function (b) { b.onclick = function () { act(b.getAttribute("data-a"), b.getAttribute("data-id"), b); }; });
   if (TAB === "players" && ROLE === "owner") Array.prototype.forEach.call(document.querySelectorAll("[data-ph]"), async function (el) { var f = await openPhone(el.getAttribute("data-ph")); el.textContent = SHOWPH[el.getAttribute("data-uid")] ? f : maskPh(f); });
+  if ($("tlSw")) $("tlSw").onchange = function () { var on = this.checked; D("config/main").update({ tl: on }).then(function () { logA("tlist", on ? "on" : "off"); }, fail); };
   if ($("nlSw")) $("nlSw").onchange = function () { D("config/main").update({ newLogins: this.checked }).then(function () { logA("logins", $("nlSw").checked ? "on" : "off"); }, fail); };
 }
 function matchTab() {
@@ -424,7 +465,7 @@ function matchTab() {
   function adm(r) {
     var b = "";
     if (r.mk) { if (ROLE === "owner" && !r.mc) b += '<button class="btn sm ok" data-a="mOk" data-id="' + r.id + '">✅</button><button class="btn sm bad" data-a="mNo" data-id="' + r.id + '">❌</button>'; else if (!r.mc && anyMark()) b += '<button class="btn sm" data-a="mUndo" data-id="' + r.id + '">Undo</button>'; return b ? '<div class="acts" style="margin:0">' + b + "</div>" : ""; }
-    if (r.st === "in" && !r.v && canVer(r.id)) b += '<button class="btn sm ok" data-a="ver" data-id="' + r.id + '">Verify</button>';
+    if (r.st === "in" && !r.v && canVer(r.id) && tkOk(r.id)) b += '<button class="btn sm ok" data-a="ver" data-id="' + r.id + '">Verify</button>';
     if (r.st === "in" && anyMark()) b += '<button class="btn sm" data-a="mark" data-id="' + r.id + '">🚩</button>';
     return b ? '<div class="acts" style="margin:0">' + b + "</div>" : "";
   }
@@ -451,18 +492,19 @@ async function dupSheet() {
 function playersTab() {
   var h = "";
   if (ROLE === "owner") h += '<div class="card row"><div class="grow"><b>New logins</b><div class="sub">Turn off if strangers try to log in. Old players keep working.</div></div><input type="checkbox" id="nlSw" style="width:24px;height:24px"' + (CONF && CONF.newLogins !== false ? " checked" : "") + "></div>";
+  if (ROLE === "owner") h += CONF && CONF.tc ? '<div class="card row"><div class="grow"><b>Team list only</b><div class="sub">🔴 Not in your Squad Split list → can\'t say In. Organisers verify only 🟢.</div></div><input type="checkbox" id="tlSw" style="width:24px;height:24px"' + (CONF.tl ? " checked" : "") + "></div>" : '<div class="note">🟢 Team list check starts after you send dues once from Squad Split (💰 Send dues).</div>';
   if (ROLE === "owner" && PL.length) h += '<div class="acts" style="margin:0 0 4px"><button class="btn sm" data-a="phAll">📋 Copy names + numbers (for your squad)</button><button class="btn sm" data-a="dupChk">🔍 Same number check</button></div>';
   var cnt = {}; PL.forEach(function (p) { var k = norm(p.n); cnt[k] = (cnt[k] || 0) + 1; });
   var arr = PL.slice().sort(function (a, b) { var o = { new: 0, ok: 1, blocked: 2 }; return (o[a.st] - o[b.st]) || String(a.n).localeCompare(String(b.n)); });
   h += '<div class="card">' + (arr.length ? arr.map(function (p) {
     var chip = p.st === "ok" ? '<span class="chip c-ok">Verified</span>' : p.st === "blocked" ? '<span class="chip c-m">Blocked</span>' : '<span class="chip c-bad">Not verified</span>';
     var b = "";
-    if (p.st === "new" && canVer(p.id)) b += '<button class="btn sm ok" data-a="pv" data-id="' + p.id + '">Verify</button>';
+    if (p.st === "new" && canVer(p.id) && tkOk(p.id)) b += '<button class="btn sm ok" data-a="pv" data-id="' + p.id + '">Verify</button>';
     if (p.st === "ok" && canVer(p.id)) b += '<button class="btn sm" data-a="pu" data-id="' + p.id + '">Unverify</button>';
     if (p.st !== "blocked" && can("remove") && ownPl(p.id)) b += '<button class="btn sm bad" data-a="pb" data-id="' + p.id + '">Block</button>';
     if (p.st === "blocked" && can("remove") && ownPl(p.id)) b += '<button class="btn sm" data-a="pub" data-id="' + p.id + '">Unblock</button>';
     if (ROLE === "owner") b += '<button class="btn sm" data-a="phS" data-id="' + p.id + '">' + (SHOWPH[p.id] ? "🙈 Hide" : "👁 Number") + '</button><button class="btn sm" data-a="phC" data-id="' + p.id + '">📋 Copy</button><button class="btn sm" data-a="pdel" data-id="' + p.id + '" title="Delete login">🗑</button>';
-    var vn = p.via ? (ROLE === "owner" ? viaOf(p.via) || p.via : p.via === MYJC ? MYNAME : "") : ""; return '<div class="li"><div class="grow"><div class="nm">' + esc(p.n) + " " + chip + (vn ? ' <span class="chip c-m">via ' + esc(vn) + "</span>" : "") + (p.ol ? ' <span class="chip c-w">🔒 Owner</span>' : "") + (ROLE === "owner" && DUESP ? (function (lv) { return lv && lv[0] ? ' <button class="chip c-m" data-a="lnk" data-id="' + p.id + '">🔗 ' + esc(lv[1]) + (lv[2] === "man" ? " ✋" : "") + "</button>" : ' <button class="chip c-w" data-a="lnk" data-id="' + p.id + '">🔗 ' + (lv && lv[2] === "off" ? "Unlinked" : "Link") + "</button>"; })(LVIEW[p.id]) : "") + (cnt[norm(p.n)] > 1 ? ' <span class="chip c-w">Same name ×' + cnt[norm(p.n)] + "</span>" : "") + "</div>" + (ROLE === "owner" ? '<div class="ph" data-uid="' + p.id + '" data-ph="' + esc(p.enc) + '">…</div>' : "") + '<div class="acts">' + b + "</div></div></div>";
+    var vn = p.via ? (ROLE === "owner" ? viaOf(p.via) || p.via : p.via === MYJC ? MYNAME : "") : ""; return '<div class="li"><div class="grow"><div class="nm">' + esc(p.n) + " " + chip + (vn ? ' <span class="chip c-m">via ' + esc(vn) + "</span>" : "") + (p.ol ? ' <span class="chip c-w">🔒 Owner</span>' : "") + (ROLE === "owner" && DUESP ? (function (lv) { return lv && lv[0] ? ' <button class="chip c-m" data-a="lnk" data-id="' + p.id + '">🔗 ' + esc(lv[1]) + (lv[2] === "man" ? " ✋" : "") + "</button>" : ' <button class="chip c-w" data-a="lnk" data-id="' + p.id + '">🔗 ' + (lv && lv[2] === "off" ? "Unlinked" : "Link") + "</button>"; })(LVIEW[p.id]) : "") + (cnt[norm(p.n)] > 1 ? ' <span class="chip c-w">Same name ×' + cnt[norm(p.n)] + "</span>" : "") + "</div>" + (tkChip(p) ? '<div class="tags">' + tkChip(p) + "</div>" : "") + (p.st === "new" ? '<div class="sub">📲 WhatsApp code <b>' + vcode(p.id) + "</b></div>" : "") + (ROLE === "owner" ? '<div class="ph" data-uid="' + p.id + '" data-ph="' + esc(p.enc) + '">…</div>' : "") + '<div class="acts">' + b + "</div></div></div>";
   }).join("") : '<div class="sub">Nobody has logged in yet.</div>') + "</div>";
   return h;
 }
@@ -473,7 +515,7 @@ function orgsTab() {
   h += '<div class="sec">Organisers</div><div class="card">' + (okd.length ? okd.map(function (o) { var p = (OPS[o.key] && OPS[o.key].p) || {}, on = PERMS.filter(function (q) { return p[q[0]]; }).map(function (q) { return q[1]; }); return '<div class="li"><div class="grow"><div class="nm">' + esc(o.n) + '</div><div class="sub">' + esc(o.em) + '</div><div class="sub">' + (on.length ? esc(on.join(" · ")) : "No access") + '</div><div class="acts"><button class="btn sm bad" data-a="oDel" data-id="' + o.id + '">Remove access</button></div></div></div>'; }).join("") : '<div class="sub">No organisers yet.</div>') + "</div>";
   return h;
 }
-var ACTW = { sync: "Organiser access updated", logins: "New logins", inv: "New invite", dues: "Sent payments", link: "Linked", unlink: "Unlinked", auto: "Linked by number", evdel: "Deleted invite", ext: "Time +15 min", close: "Closed the list", ver: "Verified", unver: "Unverified", block: "Blocked", unblock: "Unblocked", del: "Deleted login", mark: "Marked", unmark: "Removed mark", mok: "Confirmed mark", mno: "Rejected mark", ook: "Approved organiser", odel: "Removed organiser" };
+var ACTW = { sync: "Organiser access updated", logins: "New logins", inv: "New invite", dues: "Sent payments", link: "Linked", unlink: "Unlinked", auto: "Linked by number", evdel: "Deleted invite", ext: "Time +15 min", close: "Closed the list", ver: "Verified", unver: "Unverified", block: "Blocked", unblock: "Unblocked", tlist: "Team list only", del: "Deleted login", mark: "Marked", unmark: "Removed mark", mok: "Confirmed mark", mno: "Rejected mark", ook: "Approved organiser", odel: "Removed organiser" };
 function logTab() { return '<div class="card">' + (LOG.length ? LOG.map(function (l) { var t = ms(l.t); return '<div class="li"><div class="grow"><div class="nm" style="white-space:normal">' + esc(l.bn) + " · " + esc(ACTW[l.a] || l.a) + (l.x ? ": " + esc(l.x) : "") + '</div><div class="sub">' + (t ? new Date(t).toLocaleString() : "") + "</div></div></div>"; }).join("") : '<div class="sub">Nothing yet.</div>') + "</div>"; }
 function rsv(id) { for (var i = 0; i < RS.length; i++) if (RS[i].id === id) return RS[i]; return null; }
 function sheet(html) { var d = document.createElement("div"); d.id = "sheet"; d.setAttribute("style", "position:fixed;inset:0;background:var(--scrim);display:flex;align-items:flex-end;justify-content:center;z-index:9"); d.innerHTML = '<div class="card fade" style="width:100%;max-width:560px;margin:0;border-radius:18px 18px 0 0;max-height:88vh;overflow:auto">' + html + "</div>"; d.onclick = function (e) { if (e.target === d) d.remove(); }; document.body.appendChild(d); return d; }
@@ -491,11 +533,12 @@ async function act(a, id, el) {
     }
     if (a === "ext") { var base = Math.max(Date.now(), ms(EV.closeAt)); await D("events/" + EV.id).update({ closeAt: TS.fromMillis(base + 15 * 60000) }); logA("ext", EV.t); return toast("List open 15 more minutes"); }
     if (a === "close") { if (!(await ask("Close the list now?", "Close"))) return; await D("events/" + EV.id).update({ closeAt: TS.fromMillis(Date.now() + 1500) }); logA("close", EV.t); return; }
-    if (a === "ver") { await verify(id, true); return; }
+    if (a === "ver") { await verifyAsk(id); return; }
     if (a === "mark") { var r = rsv(id), b = ""; [["absent", "🚫 Absent"], ["drop", "⬇️ Drop"], ["remove", "❌ Remove"]].forEach(function (m) { if (can(m[0])) b += '<button class="btn wide" style="margin-top:8px" data-m="' + m[0] + '">' + m[1] + "</button>"; }); var sh = sheet("<h2>🚩 Mark " + esc(r.n) + "</h2><div class=\"sub\">" + (ROLE === "owner" ? "Saved at once." : "The owner confirms it. You can undo it before that.") + "</div>" + b + '<button class="btn wide" style="margin-top:8px" data-m="">Cancel</button>'); Array.prototype.forEach.call(sh.querySelectorAll("[data-m]"), function (x) { x.onclick = async function () { var m = x.getAttribute("data-m"); sh.remove(); if (!m) return; try { await D("events/" + EV.id + "/rsvp/" + id).update({ mk: m, mb: U.uid, mbn: MYNAME, mt: FV.serverTimestamp(), mc: ROLE === "owner" }); logA("mark", r.n + " → " + MKL[m]); toast(r.n + " marked " + MKL[m]); } catch (e) { fail(e); } }; }); return; }
     if (a === "mUndo" || a === "mNo") { var r2 = rsv(id); await D("events/" + EV.id + "/rsvp/" + id).update({ mk: null, mb: null, mbn: null, mt: null, mc: false }); logA(a === "mNo" ? "mno" : "unmark", r2 && r2.n); return; }
     if (a === "mOk") { var r3 = rsv(id); await D("events/" + EV.id + "/rsvp/" + id).update({ mc: true }); logA("mok", r3 && (r3.n + " → " + MKL[r3.mk])); return; }
-    if (a === "pv" || a === "pu") { await verify(id, a === "pv"); return; }
+    if (a === "pv") { await verifyAsk(id); return; }
+    if (a === "pu") { await verify(id, false); return; }
     if (a === "pb" || a === "pub") { var p = plName(id); if (a === "pb" && !(await ask("Block " + p.n + "? He can't say In any more.", "Block"))) return; var pu = { st: a === "pb" ? "blocked" : "new" }; if (ROLE === "owner") pu.ol = a === "pb"; await D("players/" + id).update(pu); if (EV && rsv(id)) await D("events/" + EV.id + "/rsvp/" + id).update({ v: false }).catch(function () { }); logA(a === "pb" ? "block" : "unblock", p.n); return; }
     if (a === "lnk") { linkSheet(id); return; }
     if (a === "pShare") { wa(window.__pendTxt || ""); return; }
@@ -507,6 +550,14 @@ async function act(a, id, el) {
     if (a === "oOk") { var o = ORGS.filter(function (x) { return x.id === id; })[0]; await D("orgs/" + id).update({ ok: true }); logA("ook", o.n); return; }
     if (a === "oDel") { var o2 = ORGS.filter(function (x) { return x.id === id; })[0]; if (!(await ask("Remove " + o2.n + "'s access?", "Remove"))) return; await D("orgs/" + id).delete(); logA("odel", o2.n); return; }
   } catch (e) { fail(e); }
+}
+async function verifyAsk(uid) {
+  var p = plName(uid), r = rsv(uid), n = p ? p.n : r ? r.n : "Player", t = p && CONF && CONF.tc ? TKL[p.tk] : null;
+  var warn = CONF && CONF.tc && (!p || p.tk !== "ok") ? '<div class="note warnb">' + (t ? esc(t[1] + (p.tk === "name" ? p.ts || "" : "")) : "⏳ Not checked yet") + " – check carefully.</div>" : "";
+  var sh = sheet("<h2>✅ Verify " + esc(n) + "?</h2>" + warn + '<div class="sub">Did you get this on WhatsApp <b>from ' + esc(p && p.tk === "ok" && p.ts ? p.ts : n) + "'s own number</b>?</div>" +
+    '<div class="card" style="margin:10px 0"><div class="sub">My Soccer Team verify · ' + esc(n) + '</div><div class="big">Code ' + vcode(uid) + "</div></div>" +
+    '<div class="two"><button class="btn" data-q="0">Not yet</button><button class="btn ok" data-q="1">✅ Yes, verify</button></div>');
+  return new Promise(function (res) { Array.prototype.forEach.call(sh.querySelectorAll("[data-q]"), function (b) { b.onclick = async function () { sh.remove(); if (b.getAttribute("data-q") === "1") { try { await verify(uid, true); } catch (e) { fail(e); } } res(); }; }); });
 }
 async function verify(uid, on) {
   var p = plName(uid);
