@@ -15,7 +15,8 @@ function hm(t) { var d = new Date(t), h = d.getHours(), m = d.getMinutes(); retu
 function left(t) { var s = Math.max(0, Math.round((t - Date.now()) / 1000)), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + "h " : "") + m + "m " + (x < 10 ? "0" : "") + x + "s"; }
 function hash() { var o = {}; String(location.hash || "").replace(/^#/, "").split("&").forEach(function (kv) { var i = kv.indexOf("="); if (i > 0) o[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); else if (kv) o[kv] = "1"; }); return o; }
 var H = hash();
-var ADMIN = !!(H.admin || H.o || H.sync || H.dues);
+var SB = window.SSMB || null;   // 📮 mailbox bridge: only inside the organiser app (Squad Split Organiser)
+var ADMIN = !!(H.admin || H.o || H.sync || H.dues || H.mbsync || H.mb);
 function head(t) { return '<div class="hdr"><span id="logo">⚽</span><h1>' + t + '</h1><button class="gear" data-gear="1" aria-label="Settings">⚙️</button></div>'; }
 /* ---------- look: dark / light, 6 colour themes, 6 app logos (saved on this phone) ---------- */
 var THEMES = [["ocean", "Ocean", "#38bdf8", "#818cf8"], ["pitch", "Pitch", "#22c55e", "#a3e635"], ["gold", "Royal", "#e9b949", "#fbbf24"], ["crimson", "Crimson", "#f43f5e", "#fb923c"], ["galaxy", "Galaxy", "#a78bfa", "#f472b6"], ["aqua", "Aqua", "#2dd4bf", "#22d3ee"]];
@@ -304,7 +305,7 @@ function anyMark() { return can("absent") || can("drop") || can("remove"); }
 function logA(a, x) { D("log/" + Date.now() + "_" + Math.random().toString(36).slice(2, 7)).set({ by: U.uid, bn: String(MYNAME).slice(0, 40), a: a, x: String(x || "").slice(0, 120), t: FV.serverTimestamp() }).catch(function () { }); }
 function adminBoot() {
   if (H.o || H.sync || H.dues) history.replaceState(null, "", location.pathname + "#admin");
-  auth.onAuthStateChanged(function (u) { U = u; stopAll(); if (!u || u.isAnonymous) drawLogin(); else if (!u.emailVerified) drawVerify(); else adminStart(); });
+  auth.onAuthStateChanged(function (u) { U = u; stopAll(); if (H.mbsync && SB && (!u || u.isAnonymous || !u.emailVerified)) { mbDone("nologin"); return; } if (!u || u.isAnonymous) drawLogin(); else if (!u.emailVerified) drawVerify(); else adminStart(); });
 }
 var LGMODE = "in";
 function drawLogin() {
@@ -337,15 +338,16 @@ function drawVerify() {
 async function adminStart() {
   var email = String(U.email || "").toLowerCase(), eh = "";
   try { var hb = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("ssinv|" + email))); for (var i = 0; i < hb.length; i++) eh += (hb[i] < 16 ? "0" : "") + hb[i].toString(16); } catch (e) { }
-  if (eh && eh === OWNERH) { ROLE = "owner"; MYNAME = "Owner"; return ownerStart(); }
+  if (eh && eh === OWNERH) { ROLE = "owner"; MYNAME = "Owner"; if (H.mbsync && SB) { mbDone("owner"); return; } return ownerStart(); }
   ROLE = "org";
   var od = null; try { od = data(await D("orgs/" + U.uid).get()); } catch (e) { }
   if (!od) {
     if (!H.o || !/^[0-9a-f]{24}$/.test(H.o)) { noAccess(); return; }
     try { await D("orgs/" + U.uid).set({ n: String(H.n || "Organiser").slice(0, 40), key: H.o, em: U.email, ok: false, at: FV.serverTimestamp() }); od = { ok: false }; } catch (e) { fail(e); return; }
   }
-  if (!od.ok) { msgCard("⏳ Waiting for approval", "Your request reached the owner. Open this again after he approves you."); return; }
+  if (!od.ok) { if (H.mbsync && SB) { mbDone("wait"); return; } msgCard("⏳ Waiting for approval", "Your request reached the owner. Open this again after he approves you."); return; }
   ORG = od; MYNAME = od.n;
+  if (SB) { mbOrgSync(); if (H.mbsync) return; }   // inside the organiser app: carry the locked codes, nothing else
   UNS.push(D("orgPerms/" + od.key).onSnapshot(function (s) { var d = data(s); PERM = (d && d.p) || {}; MYJC = (d && d.jc) || ""; MYLN = d && d.ln > 0 ? Math.min(9, d.ln) : 1; UNTIL = d ? ms(d.until) : 0; if (UNTIL && Date.now() >= UNTIL) { PERM = {}; ENDED = true; stopAll(); msgCard("🔄 Admin updated", "The admin part has a new update. Ask the owner for the update file, then open it again."); return; } drawAdmin(); }, function () { PERM = {}; drawAdmin(); }));
   commonWatch();
 }
@@ -401,8 +403,9 @@ async function ownerGo() {
   var dq = H.dues; H.dues = "";
   UNS.push(D("ownerData/dues").onSnapshot(function (x) { var d = data(x); DUESP = null; try { DUESP = d && d.j ? JSON.parse(d.j) : null; } catch (e) { } drawAdmin(); teamCheckSoon(); }, function () { }));
   UNS.push(D("ownerData/lview").onSnapshot(function (x) { var d = data(x); LVIEW = (d && d.m) || {}; drawAdmin(); }, function () { }));
-  UNS.push(watchCol("orgs", function (a) { ORGS = a; drawAdmin(); }));
+  UNS.push(watchCol("orgs", function (a) { ORGS = a; mbOwnerWatch(); drawAdmin(); }));
   UNS.push(watchCol("orgPerms", function (a) { OPS = {}; a.forEach(function (x) { OPS[x.id] = x; }); drawAdmin(); }));
+  mbOwnerWatch(); mbTakeShared();
   if (dq) setTimeout(function () { applyDues(dq); }, 0);
   UNS.push(fs.collection("log").orderBy("t", "desc").limit(80).onSnapshot(function (q) { LOG = []; q.forEach(function (d) { LOG.push(d.data({ serverTimestamps: "estimate" })); }); if (TAB === "log") drawAdmin(); }, function () { }));
   commonWatch();
@@ -503,15 +506,16 @@ function drawAdmin() {
   var tabs = [["match", "⚽ Match"], ["players", "👥 Players"]];
   if (can("pending")) { tabs.push(["pend", "💰 Pending"]); if (!DUESW) { DUESW = watchCol("dues", function (a) { DUESL = a; if (TAB === "pend") drawAdmin(); }, function () { DUESL = []; }); UNS.push(DUESW); } }
   if (TAB === "pend" && !can("pending")) TAB = "match";
-  if (ROLE === "owner") { tabs.push(["orgs", "🤝 Organisers"]); tabs.push(["log", "📜 Log"]); }
+  if (ROLE === "owner") { tabs.splice(1, 0, ["mail", "📮 Mailbox"]); tabs.push(["orgs", "🤝 Organisers"]); tabs.push(["log", "📜 Log"]); }
   var pend = ROLE === "owner" ? ORGS.filter(function (o) { return !o.ok; }).length : 0, nv = PL.filter(function (p) { return p.st === "new"; }).length;
   var h = '<div class="hdr"><span id="logo">⚽</span><h1>Admin</h1><button class="gear" data-gear="1" aria-label="Settings">⚙️</button></div><div class="row" style="margin:-2px 0 4px"><div class="grow sub">' + esc(MYNAME) + (ROLE === "owner" ? " · owner" : " · organiser") + '</div><button class="btn sm" id="aPl">Player view</button><button class="btn sm" id="aOut">Sign out</button></div>';
-  h += '<div class="tabs">' + tabs.map(function (t) { var b = t[0] === "players" && nv && can("verify") ? " (" + nv + ")" : t[0] === "orgs" && pend ? " (" + pend + ")" : ""; return '<button class="btn sm' + (TAB === t[0] ? " on" : "") + '" data-tab="' + t[0] + '">' + t[1] + b + "</button>"; }).join("") + "</div>";
-  if (TAB === "match") h += matchTab(); else if (TAB === "players") h += playersTab(); else if (TAB === "orgs") h += orgsTab(); else if (TAB === "pend") h += pendTab(); else h += logTab();
+  h += '<div class="tabs">' + tabs.map(function (t) { var b = t[0] === "players" && nv && can("verify") ? " (" + nv + ")" : t[0] === "orgs" && pend ? " (" + pend + ")" : t[0] === "mail" && mbNew() ? " (" + mbNew() + ")" : ""; return '<button class="btn sm' + (TAB === t[0] ? " on" : "") + '" data-tab="' + t[0] + '">' + t[1] + b + "</button>"; }).join("") + "</div>";
+  if (TAB === "match") h += matchTab(); else if (TAB === "players") h += playersTab(); else if (TAB === "orgs") h += orgsTab(); else if (TAB === "mail" && ROLE === "owner") h += mailTab(); else if (TAB === "pend") h += pendTab(); else h += logTab();
   $("app").innerHTML = h;
   $("aPl").onclick = toPlayer;
   $("aOut").onclick = function () { try { sessionStorage.removeItem("ssPass"); } catch (e) { } PRIV = null; auth.signOut(); };
   Array.prototype.forEach.call(document.querySelectorAll("[data-tab]"), function (b) { b.onclick = function () { TAB = b.getAttribute("data-tab"); drawAdmin(); }; });
+  if (TAB === "mail" && ROLE === "owner") mailBind();
   Array.prototype.forEach.call(document.querySelectorAll("[data-a]"), function (b) { b.onclick = function () { act(b.getAttribute("data-a"), b.getAttribute("data-id"), b); }; });
   if (TAB === "players" && ROLE === "owner") Array.prototype.forEach.call(document.querySelectorAll("[data-ph]"), async function (el) { var f = await openPhone(el.getAttribute("data-ph")); el.textContent = SHOWPH[el.getAttribute("data-uid")] ? f : maskPh(f); });
   if ($("tlSw")) $("tlSw").onchange = function () { var on = this.checked; D("config/main").update({ tl: on }).then(function () { logA("tlist", on ? "on" : "off"); }, fail); };
@@ -607,6 +611,100 @@ function orgsTab() {
   return h;
 }
 var ACTW = { sync: "Organiser access updated", logins: "New logins", inv: "New invite", dues: "Sent payments", link: "Linked", unlink: "Unlinked", auto: "Linked by number", evdel: "Deleted invite", start: "Opened the list early", auto: "Auto-deleted", ext: "Time +15 min", close: "Closed the list", ver: "Verified", unver: "Unverified", block: "Blocked", unblock: "Unblocked", tlist: "Team list only", ren: "Renamed", moved: "Login moved", del: "Deleted login", mark: "Marked", unmark: "Removed mark", mok: "Confirmed mark", mno: "Rejected mark", ook: "Approved organiser", odel: "Removed organiser" };
+/* ================= 📮 MAILBOX =================
+   Locked codes between the owner's Squad Split (offline) and an organiser's Squad Split Organiser app.
+   Every code is locked with that organiser's own key (from the Tool) – this app only carries it and can't open it.
+   mb/{orgKey}/a/{id}: organiser → owner · mb/{orgKey}/o/{id}: owner → organiser */
+var MB_RX = /SSMB1\.([0-9a-f]{24})\.([a-z]{2,8})\.([A-Za-z0-9_\-]{40,})/g;
+var MBK = { pay: ["💰", "Payment list"], ret: ["💰", "Payment list (ticked)"], bk: ["💾", "Backup"], auto: ["🔄", "Auto backup"], team: ["⚽", "Team list"], rq: ["🔁", "Recovery"] };
+var MBA = {}, MBO = {}, MBW = {}, MBSEL = null, MBDRAFT = "";
+function mbKind(k) { return MBK[k] || ["📦", "Code"]; }
+function mbParse(t) { var a = [], m; MB_RX.lastIndex = 0; while ((m = MB_RX.exec(String(t || "")))) a.push({ e: m[0], k: m[1], kd: m[2] }); return a; }
+function mbOrgName(k) { var o = ORGS.filter(function (x) { return x.key === k && x.ok; })[0]; return o ? o.n : ""; }
+function mbId() { var c = "abcdefghijklmnopqrstuvwxyz0123456789", s = ""; for (var i = 0; i < 16; i++) s += c[Math.floor(Math.random() * c.length)]; return Date.now().toString(36) + s; }
+function mbNew() { var n = 0; for (var k in MBA) MBA[k].forEach(function (x) { if (!x.got) n++; }); return n; }
+// owner: watch every approved organiser's box
+function mbOwnerWatch() {
+  var keys = {}; ORGS.forEach(function (o) { if (o.ok && /^[0-9a-f]{24}$/.test(o.key || "")) keys[o.key] = 1; });
+  Object.keys(keys).forEach(function (k) {
+    if (MBW[k]) return;
+    MBW[k] = [watchCol("mb/" + k + "/a", function (a) { MBA[k] = a; mbClean(k); if (TAB === "mail") drawAdmin(); else drawAdminSoon(); }, function () { MBA[k] = []; }),
+              watchCol("mb/" + k + "/o", function (a) { MBO[k] = a; mbClean(k); if (TAB === "mail") drawAdmin(); }, function () { MBO[k] = []; })];
+    UNS.push(MBW[k][0]); UNS.push(MBW[k][1]);
+  });
+}
+var DAS = 0; function drawAdminSoon() { clearTimeout(DAS); DAS = setTimeout(drawAdmin, 300); }
+// auto delete: done items after 7 days, everything after 14 days
+function mbClean(k) {
+  if (ROLE !== "owner") return;
+  var now = Date.now();
+  [["a", MBA[k] || []], ["o", MBO[k] || []]].forEach(function (p) { p[1].forEach(function (x) { var t = ms(x.t), g = ms(x.gt); if ((x.got && g && now - g > 7 * 864e5) || (t && now - t > 14 * 864e5)) D("mb/" + k + "/" + p[0] + "/" + x.id).delete().catch(function () { }); }); });
+}
+// a code shared from Squad Split into this app (Android: Share → My Soccer Team)
+window.onMstShare = function (t) { if (!mbParse(t).length) return false; MBDRAFT = String(t); if (ROLE === "owner") { TAB = "mail"; drawAdmin(); } else { try { sessionStorage.setItem("mbDraft", MBDRAFT); } catch (e) { } if (!ADMIN) { location.hash = "#admin&mb=1"; location.reload(); } } return true; };
+function mbTakeShared() { var d = null; try { d = sessionStorage.getItem("mbDraft"); sessionStorage.removeItem("mbDraft"); } catch (e) { } if (!d && NB && NB.takeShared) { try { d = NB.takeShared(); } catch (e) { } } if (d && mbParse(d).length) { MBDRAFT = d; TAB = "mail"; } else if (H.mb) TAB = "mail"; }
+function mbAgo(t) { if (!t) return ""; var d = new Date(t), td = new Date(); return (d.toDateString() === td.toDateString() ? "" : d.getDate() + "/" + (d.getMonth() + 1) + " ") + hm(t); }
+function mailTab() {
+  var dr = mbParse(MBDRAFT), h = '<div class="card"><div class="nm">📤 Send to organisers</div><div class="sub">Paste what Squad Split gave you (📮 My Soccer Team), or share it into this app. Each code is locked with that organiser\'s key.</div>' +
+    '<textarea id="mbIn" class="ta" rows="3" placeholder="📮 Squad Split mailbox…" style="width:100%;margin-top:8px">' + esc(MBDRAFT) + "</textarea>";
+  if (dr.length) {
+    h += dr.map(function (x) { var n = mbOrgName(x.k), K = mbKind(x.kd); return '<div class="li"><div class="grow"><div class="nm">' + K[0] + " " + K[1] + " → " + (n ? esc(n) : '<span style="color:#f87171">unknown organiser</span>') + "</div></div></div>"; }).join("");
+    var okN = dr.filter(function (x) { return mbOrgName(x.k); }).length;
+    h += '<button class="btn pri wide" id="mbSend"' + (okN ? "" : " disabled") + ">📤 Send " + (okN > 1 ? okN + " codes" : "") + "</button>";
+  } else if (MBDRAFT.trim()) h += '<div class="sub" style="color:#f87171">No mailbox code found in this text.</div>';
+  h += "</div>";
+  // from organisers
+  var inc = [], out = [];
+  for (var k in MBA) (MBA[k] || []).forEach(function (x) { inc.push({ k: k, x: x }); });
+  for (var k2 in MBO) (MBO[k2] || []).forEach(function (x) { out.push({ k: k2, x: x }); });
+  inc.sort(function (a, b) { return ms(b.x.t) - ms(a.x.t); }); out.sort(function (a, b) { return ms(b.x.t) - ms(a.x.t); });
+  var nw = inc.filter(function (o) { return !o.x.got; });
+  if (MBSEL === null) { MBSEL = {}; nw.forEach(function (o) { MBSEL[o.x.id] = 1; }); }
+  var selN = nw.filter(function (o) { return MBSEL[o.x.id]; }).length;
+  h += '<div class="card"><div class="nm">📥 From organisers' + (nw.length ? " (" + nw.length + " new)" : "") + "</div>";
+  h += inc.length ? inc.slice(0, 40).map(function (o) { var x = o.x, K = mbKind(x.kd), on = !x.got && MBSEL[x.id]; return '<div class="li' + (x.got ? " dim" : "") + '"' + (x.got ? "" : ' data-mbsel="' + esc(x.id) + '" style="cursor:pointer"') + '><div style="width:26px;font-size:18px">' + (x.got ? "✓" : on ? "☑️" : "⬜") + '</div><div class="grow"><div class="nm">' + K[0] + " " + K[1] + " · " + esc(x.n || mbOrgName(o.k) || "Organiser") + '</div><div class="sub">' + mbAgo(ms(x.t)) + (x.got ? " · sent to Squad Split" : "") + "</div></div></div>"; }).join("") : '<div class="sub">Nothing yet.</div>';
+  if (nw.length) h += '<button class="btn pri wide" id="mbTool"' + (selN ? "" : " disabled") + '>📥 Send ' + selN + ' to Squad Split</button><div class="sub" style="margin-top:6px">Opens Share → pick Squad Split. Everything imports there by itself.</div>';
+  h += "</div>";
+  h += '<div class="card"><div class="nm">📤 Sent</div>' + (out.length ? out.slice(0, 30).map(function (o) { var x = o.x, K = mbKind(x.kd); return '<div class="li"><div class="grow"><div class="nm">' + K[0] + " " + K[1] + " → " + esc(mbOrgName(o.k) || "Organiser") + '</div><div class="sub">' + mbAgo(ms(x.t)) + " · " + (x.got ? "✓ got it " + mbAgo(ms(x.gt)) : "⏳ not opened yet") + "</div></div></div>"; }).join("") : '<div class="sub">Nothing yet.</div>') + '<div class="sub" style="margin-top:8px">🧹 Cleared by itself after 7 days (14 days if never opened).</div></div>';
+  return h;
+}
+function mailBind() {
+  var ta = $("mbIn"); if (ta) ta.oninput = function () { MBDRAFT = ta.value; clearTimeout(ta._t); ta._t = setTimeout(function () { var p = ta.selectionStart; drawAdmin(); var t2 = $("mbIn"); if (t2) { t2.focus(); try { t2.setSelectionRange(p, p); } catch (e) { } } }, 350); };
+  Array.prototype.forEach.call(document.querySelectorAll("[data-mbsel]"), function (el) { el.onclick = function () { var id = el.getAttribute("data-mbsel"); MBSEL[id] = !MBSEL[id]; drawAdmin(); }; });
+  if ($("mbSend")) $("mbSend").onclick = async function () {
+    var dr = mbParse(MBDRAFT).filter(function (x) { return mbOrgName(x.k); }); this.disabled = true;
+    try { for (var i = 0; i < dr.length; i++) await D("mb/" + dr[i].k + "/o/" + mbId()).set({ e: dr[i].e, kd: dr[i].kd, n: "Admin", t: FV.serverTimestamp(), got: false }); MBDRAFT = ""; toast("📤 Sent – it reaches them by itself"); drawAdmin(); }
+    catch (e) { this.disabled = false; fail(e); }
+  };
+  if ($("mbTool")) $("mbTool").onclick = async function () {
+    var pick = []; for (var k in MBA) (MBA[k] || []).forEach(function (x) { if (!x.got && MBSEL[x.id] && /^SSMB1\./.test(x.e || "")) pick.push({ k: k, x: x }); });
+    if (!pick.length) return;
+    var txt = "📮 Squad Split mailbox – " + pick.length + " from organisers\n\n" + pick.map(function (o) { return o.x.e; }).join("\n\n");
+    if (NB && NB.shareToTool) NB.shareToTool(txt); else if (NB && NB.share) NB.share(txt); else { try { await navigator.clipboard.writeText(txt); toast("Copied – paste it in Squad Split"); } catch (e) { toast("Copy not allowed here"); } }
+    for (var i = 0; i < pick.length; i++) { try { await D("mb/" + pick[i].k + "/a/" + pick[i].x.id).update({ got: true, gt: FV.serverTimestamp() }); } catch (e) { } }
+    MBSEL = null;
+  };
+}
+// organiser (inside the organiser app): send what the app gave us, bring what the owner sent – quietly
+var MBRUN = false;
+function mbDone(s) { try { if (SB && SB.done) SB.done(String(s)); } catch (e) { } }
+async function mbOrgSync() {
+  if (!SB || !ORG || MBRUN) return; MBRUN = true; var sent = 0, got = 0;
+  try {
+    var out = []; try { out = JSON.parse(SB.takeOutbox() || "[]"); } catch (e) { out = []; }
+    for (var i = 0; i < out.length; i++) {
+      var x = out[i], p = mbParse(x.e)[0];
+      if (!p || p.k !== ORG.key) { try { SB.ack(x.f); } catch (e) { } continue; }   // not his box: drop it
+      await D("mb/" + ORG.key + "/a/" + mbId()).set({ e: p.e, kd: p.kd, n: String(MYNAME || "Organiser").slice(0, 40), t: FV.serverTimestamp(), got: false });
+      try { SB.ack(x.f); } catch (e) { } sent++;
+    }
+    var q = await fs.collection("mb/" + ORG.key + "/o").get(), inb = [];
+    q.forEach(function (d) { var v = d.data(); if (v && !v.got && /^SSMB1\./.test(v.e || "")) inb.push({ id: d.id, e: v.e, kd: v.kd }); });
+    if (inb.length) { SB.putInbox(JSON.stringify(inb)); for (var j = 0; j < inb.length; j++) { try { await D("mb/" + ORG.key + "/o/" + inb[j].id).update({ got: true, gt: FV.serverTimestamp() }); } catch (e) { } got++; } }
+    mbDone("ok:" + sent + ":" + got);
+  } catch (e) { console.log(e); mbDone("err:" + (e && e.code || "net")); }
+  MBRUN = false;
+}
 function logTab() { return '<div class="card">' + (LOG.length ? LOG.map(function (l) { var t = ms(l.t); return '<div class="li"><div class="grow"><div class="nm" style="white-space:normal">' + esc(l.bn) + " · " + esc(ACTW[l.a] || l.a) + (l.x ? ": " + esc(l.x) : "") + '</div><div class="sub">' + (t ? new Date(t).toLocaleString() : "") + "</div></div></div>"; }).join("") : '<div class="sub">Nothing yet.</div>') + "</div>"; }
 function rsv(id) { for (var i = 0; i < RS.length; i++) if (RS[i].id === id) return RS[i]; return null; }
 function sheet(html) { var d = document.createElement("div"); d.id = "sheet"; d.setAttribute("style", "position:fixed;inset:0;background:var(--scrim);display:flex;align-items:flex-end;justify-content:center;z-index:9"); d.innerHTML = '<div class="card fade" style="width:100%;max-width:560px;margin:0;border-radius:18px 18px 0 0;max-height:88vh;overflow:auto">' + html + "</div>"; d.onclick = function (e) { if (e.target === d) d.remove(); }; document.body.appendChild(d); return d; }
